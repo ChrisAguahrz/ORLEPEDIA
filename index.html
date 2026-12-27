@@ -4,11 +4,12 @@
     <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OrlePedia — The Free Encyclopedia</title>
-    <script src="https://unpkg.com/lucide@latest"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
+    <script>window.lucide={createIcons(){}};</script>
+    <script async onload="lucide.createIcons()" src="https://unpkg.com/lucide@latest"></script>
+    <script async src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script async src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script async onload="window.orleRedraw?.()" src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <style>
         /* Modern Wiki Design Tokens */
         :root {
@@ -2949,12 +2950,12 @@
                     }
 
                     // Measure 2: How many times current article links to this article
-                    const mentionRegex = new RegExp(`\\[\\[${title}(\\||\\]\\])`, 'g');
+                    const mentionRegex = new RegExp(`\\[\\[${orleEsc(title)}(\\||\\]\\])`, 'g');
                     const mentionsInCurrent = (targetArticle.content.match(mentionRegex) || []).length;
                     score += mentionsInCurrent * 10;
 
                     // Measure 3: How many times this article links back to the current article
-                    const backLinkRegex = new RegExp(`\\[\\[${currentActiveArticleKey}(\\||\\]\\])`, 'g');
+                    const backLinkRegex = new RegExp(`\\[\\[${orleEsc(currentActiveArticleKey)}(\\||\\]\\])`, 'g');
                     const backLinks = (art.content.match(backLinkRegex) || []).length;
                     score += backLinks * 10;
 
@@ -5056,7 +5057,7 @@
             const lines = String(fullContent || '').split(/\r?\n/);
             const headingRegex = /^[ \t]*==(?!=)[ \t]*(.*?)[ \t]*==(?!=)[ \t]*$/;
             let start = -1;
-            let end = lines.length;
+            let end = String(fullContent || '').length;
             let offset = 0;
             for (let i = 0; i < lines.length; i++) {
                 const headingMatch = headingRegex.exec(lines[i]);
@@ -5807,5 +5808,224 @@
 
         window.onpopstate = async () => { await loadArticle(getInitialRouteArticleTitle(), false); switchSubTab(getInitialTabRoute(), false); };
     </script>
+<script>
+/* ===== OrlePedia fixes: loading, sections, editing ===== */
+(() => {
+const A = 'orle_a_', TPL = 'orle_templates';
+const ROW = 'title,content,summary,namespace,created_at,id,views,total_revisions,average_rating,quality,country_views';
+const inflight = new Map(), saving = new Set();
+const orig = { load: loadArticle, compile: compileRawMarkupToHtml, tab: switchSubTab,
+  section: openSectionEditor, edit: toggleEditMode, send: dispatchDataPayloadToRemoteDataNetworks };
+window.orleEsc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// ---------- browser cache ----------
+const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+function write(k, v) {
+  const s = JSON.stringify(v);
+  try { localStorage.setItem(k, s); }
+  catch (e) {
+    try {
+      Object.keys(localStorage).filter(x => x.startsWith(A) || x.startsWith('revs_')).forEach(x => localStorage.removeItem(x));
+      localStorage.setItem(k, s);
+    } catch (e2) {}
+  }
+}
+const variants = t => [...new Set([t, t.charAt(0).toUpperCase() + t.slice(1), articleTitleKey(t)])];
+const remember = a => write(A + articleTitleKey(a.title), { title: a.title, id: a._db_id, content: a.content,
+  summary: a.category, namespace: a.namespace, created_at: a.createdTime, views: a.views,
+  total_revisions: a.total_revisions, average_rating: a.average_rating, quality: a.quality, country_views: a.country_views });
+function restore(title) {
+  const key = resolveArticleKey(title), have = orlePediaMemoryStore[key];
+  if (have && have._content_loaded) return have;
+  const row = read(A + articleTitleKey(title));
+  if (!row) {
+    const x = orlePediaTitleIndexByKey[articleTitleKey(title)];
+    if (!x) return null;
+    return orlePediaMemoryStore[x.title] = { ...articleObjectFromSupabaseRow({ ...x, id: have?._db_id,
+      views: have?.views, total_revisions: have?.total_revisions, quality: have?.quality,
+      average_rating: have?.average_rating, country_views: have?.country_views }, have), _fresh: false };
+  }
+  return orlePediaMemoryStore[row.title] = { ...articleObjectFromSupabaseRow(row, have), _fresh: false };
+}
+
+// ---------- article fetch: retries, no duplicates, never silently blank ----------
+window.fetchArticleRecordFromSupabase = function (title) {
+  const k = articleTitleKey(title);
+  if (inflight.has(k)) return inflight.get(k);
+  const job = (async () => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        for (const t of variants(title)) {
+          const rows = await supabaseRequest(`articles?title=eq.${encodeURIComponent(t)}&select=${ROW}&limit=1`);
+          if (!rows[0]) continue;
+          const key = resolveArticleKey(rows[0].title), have = orlePediaMemoryStore[key];
+          if (have && saving.has(k)) return have;
+          const a = { ...articleObjectFromSupabaseRow(rows[0], have), _fresh: true, _content_fetch_promise: null };
+          orlePediaMemoryStore[key] = a;
+          remember(a);
+          return a;
+        }
+        return null; // page really does not exist
+      } catch (e) {
+        if (attempt >= 3) throw e;
+        await new Promise(r => setTimeout(r, attempt * 600));
+      }
+    }
+  })().finally(() => inflight.delete(k));
+  inflight.set(k, job);
+  return job;
+};
+
+// ---------- redraw without losing open sections or scroll ----------
+function redraw() {
+  if (activeSubTabState !== 'article' || document.getElementById('masterEditorContainer').style.display === 'flex') return;
+  if (/^(Special:|Images|File Details|All Articles|Category:)/.test(document.getElementById('displayArticleTitle').innerText)) return;
+  const open = [...document.querySelectorAll('#wikiTabContentBody .h2-section-content[id]:not(.collapsed)')].map(e => e.id);
+  const y = window.scrollY;
+  switchSubTab('article', false);
+  open.forEach(id => {
+    document.getElementById(id)?.classList.remove('collapsed');
+    document.getElementById('pencil-' + id)?.classList.add('visible');
+  });
+  window.scrollTo(0, y);
+}
+
+let nav = 0;
+window.loadArticle = async function (title, pushState = true, skipRedirect = false) {
+  title = resolveArticleKey(String(title || 'Main Page').split('#')[0].trim() || 'Main Page');
+  const me = ++nav, heading = document.getElementById('displayArticleTitle');
+  let a = orlePediaMemoryStore[title];
+  if (a && a._fresh !== false && !a._db_id && a.content) { a._content_loaded = true; a._fresh = true; } // just created
+  if (!a || !a._content_loaded) a = restore(title);
+  if (!a) {
+    const before = heading.innerText;
+    document.body.style.cursor = 'progress';
+    try { a = await fetchArticleRecordFromSupabase(title); }
+    catch (e) {
+      if (me !== nav) return;
+      triggerToastBannerNotification('Connection problem. Retrying "' + title + '"…');
+      const box = document.getElementById('wikiTabContentBody');
+      if (!box.innerText.trim()) box.innerText = 'Still loading, retrying automatically…';
+      setTimeout(() => { if (me === nav && heading.innerText === before) loadArticle(title, pushState, skipRedirect); }, 3000);
+      return;
+    }
+    finally { document.body.style.cursor = ''; }
+    if (me !== nav || heading.innerText !== before) return; // you went somewhere else
+    if (a) title = a.title;
+  }
+  currentActiveArticleKey = title;
+  await orig.load(title, pushState, skipRedirect);
+  if (a && !a._fresh) {
+    const old = a.content, shown = currentActiveArticleKey;
+    fetchArticleRecordFromSupabase(a.title).then(n => {
+      if (n && n.content !== old && currentActiveArticleKey === shown) {
+        if (n.content.startsWith('#REDIRECT') && !skipRedirect) loadArticle(shown, false);
+        else redraw();
+      }
+    }).catch(() => {});
+  }
+};
+
+const warm = e => {
+  const m = e.target.closest?.('.wiki-link')?.getAttribute('onclick')?.match(/^(?:navigateTo|loadArticle)\('(.+?)'/);
+  if (m && !restore(m[1])) fetchArticleRecordFromSupabase(m[1]).catch(() => {});
+};
+document.addEventListener('pointerover', warm, { passive: true });
+document.addEventListener('touchstart', warm, { passive: true });
+
+// ---------- headings: every == X == is a section, even mid-line ----------
+const H2 = /(?<![=+\/])==(?!=)[ \t]*([^=\n|{}]+?)[ \t]*==(?!=)/g;
+const tidy = s => String(s || '').replace(/\r\n?/g, '\n').replace(H2, (m, t, i, all) =>
+  (i && all[i - 1] !== '\n' ? '\n' : '') + `== ${t} ==` +
+  (all[i + m.length] && all[i + m.length] !== '\n' ? '\n' : ''));
+window.compileRawMarkupToHtml = (text, preview) => orig.compile(tidy(text), preview);
+
+window.switchSubTab = function (tab, updateRoute) {
+  orig.tab(tab, updateRoute);
+  if (tab !== 'article') return;
+  hideLoadingScreen();
+  const a = orlePediaMemoryStore[currentActiveArticleKey];
+  const names = [...tidy(a?.content).matchAll(H2)].map(m => m[1].trim());
+  document.querySelectorAll('#wikiTabContentBody .edit-pencil').forEach((p, i) => {
+    if (names[i]) p.onclick = e => { e.stopPropagation(); openSectionEditor(names[i]); };
+  });
+};
+
+// ---------- editing: always edit the newest text ----------
+async function ready() {
+  const key = currentActiveArticleKey, a = orlePediaMemoryStore[key];
+  if (!a) return false;
+  if (!a._fresh && !saving.has(articleTitleKey(key))) {
+    try { await fetchArticleRecordFromSupabase(key); }
+    catch (e) { alert('Could not get the latest text. Please try again.'); return false; }
+  }
+  if (key !== currentActiveArticleKey) return false;
+  orlePediaMemoryStore[key].content = tidy(orlePediaMemoryStore[key].content);
+  return true;
+}
+window.openSectionEditor = async t => { if (await ready()) orig.section(t); };
+window.toggleEditMode = async () => { if (await ready()) orig.edit(); };
+
+window.dispatchDataPayloadToRemoteDataNetworks = async function (type, data) {
+  const k = articleTitleKey(data.title), node = data.databaseNode;
+  if (type === 'ARTICLE_DELETE') localStorage.removeItem(A + k);
+  if (!node) return orig.send(type, data);
+  saving.add(k);
+  node._fresh = true; node._content_loaded = true;
+  remember(node);
+  try { await orig.send(type, data); } finally { saving.delete(k); }
+};
+
+// ---------- templates: instant from cache, refreshed in background ----------
+const builtIn = { ...orlePediaTemplateStore };
+function useTemplates(list) {
+  list.forEach(t => {
+    orlePediaTemplateStore[t.name] = t.content;
+    if (t.name.includes('/')) orlePediaTemplateStore[t.name.split('/').pop()] ||= t.content;
+  });
+}
+async function loadTemplates() {
+  try {
+    const list = await supabaseRequest('templates?select=name,content&limit=1000');
+    const changed = JSON.stringify(list) !== JSON.stringify(read(TPL));
+    write(TPL, list);
+    useTemplates(list);
+    return changed;
+  } catch (e) { return false; }
+}
+
+// ---------- heavy downloads wait until the page is on screen ----------
+window.scheduleBackgroundArticleLoading = () => setTimeout(async () => {
+  await loadRemainingArticleMetadata();
+  await loadAllArticleTitleIndex();
+}, 800);
+
+window.orleRedraw = () => { if (document.querySelector('.wiki-map-container')) redraw(); };
+window.initializeApplication = async function () {
+  loadUserProfile();
+  // turn /?p=Title back into a clean address
+  const p = new URLSearchParams(location.search);
+  const title = getInitialRouteArticleTitle().replace(/^ORLEPEDIA$/, '') || 'Main Page';
+  if (p.get('p')) {
+    p.delete('p');
+    history.replaceState(null, '', '/ORLEPEDIA/' + encodeURIComponent(title) + (p.toString() ? '?' + p : ''));
+  }
+  const tab = getInitialTabRoute(), cachedTpl = read(TPL);
+  if (cachedTpl) useTemplates(cachedTpl);
+  if (!(restore(title) && cachedTpl)) {
+    document.documentElement.classList.remove('orle-suppress-splash');
+    setTimeout(hideLoadingScreen, 8000);
+  }
+  const tpl = loadTemplates();
+  if (!cachedTpl) await Promise.all([tpl, restore(title) || fetchArticleRecordFromSupabase(title).catch(() => null)]);
+  window._appInitialized = true;
+  await loadArticle(title, false);
+  if (tab !== 'article') switchSubTab(tab, false);
+  if (cachedTpl) tpl.then(changed => { if (changed) redraw(); });
+  scheduleBackgroundArticleLoading();
+  window.lucide?.createIcons();
+};
+})();
+</script>
 </body>
                           </html>
