@@ -1,23 +1,11 @@
 <!DOCTYPE html>
-<html>
-  <head>
-    <meta charset="utf-8">
-    <title>OrlePedia Redirect</title>
-    <script type="text/javascript">
-      // GitHub Pages SPA Routing Hack
-      // See: https://github.com/rafgraph/spa-github-pages
-      var pathSegmentsToKeep = 1;
-
-      var l = window.location;
-      l.replace(
-        l.protocol + '//' + l.hostname + (l.port ? ':' + l.port : '') +
-        l.pathname.split('/').slice(0, 1 + pathSegmentsToKeep).join('/') + '/?p=/' +
-        l.pathname.split('/').slice(1 + pathSegmentsToKeep).join('/').replace(/&/g, '~and~') +
-        (l.search ? '&q=' + l.search.slice(1).replace(/&/g, '~and~') : '') +
-        l.hash
-      );
-    </script>
-  </head>
-  <body>
-  </body>
-</html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script>
+// Loads the app at the current address, so a refresh stays on the article
+var x = new XMLHttpRequest();
+x.open('GET', '/ORLEPEDIA/index.html', false);
+try { x.send(); } catch (e) {}
+if (x.status === 200) document.write(x.responseText);
+else setTimeout(function () { location.reload(); }, 3000);
+</script>
