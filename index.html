@@ -3442,7 +3442,7 @@
                         <div class="infobox-title" style="font-size:1.2rem; font-weight:bold; text-align:center; padding:0.4rem; background:var(--wiki-blue); color:white; margin-bottom:0.2rem;">${pData['name'] || currentActiveArticleKey}</div>
                         ${pData['title'] ? `<div style="text-align:center; font-style:italic; margin-bottom:0.5rem;">${pData['title']}</div>` : ''}
                         <div style="text-align:center; margin-bottom:0.8rem; border:1px solid #eee; background:#fff; padding:2px;">
-                            ${renderInfoboxImage(pData['image'], '220px')}
+                            ${renderInfoboxImage(pData['image'], 'auto')}
                         </div>
                         ${pData['map'] ? `<div style="text-align:center; margin-bottom:0.8rem; border:1px solid #eee; background:#fff; padding:2px;">${renderInfoboxImage(pData['map'], '220px')}</div>` : ''}
                         <table style="width:100%; border-collapse:collapse;">
@@ -5905,7 +5905,7 @@ window.loadArticle = async function (title, pushState = true, skipRedirect = fal
       if (me !== nav) return;
       triggerToastBannerNotification('Connection problem. Retrying "' + title + '"…');
       const box = document.getElementById('wikiTabContentBody');
-      if (!box.innerText.trim()) box.innerText = 'Still loading, retrying automatically…';
+      if (!box.innerText.trim() || box.innerText === 'Loading…') box.innerText = 'Still loading, retrying automatically…';
       setTimeout(() => { if (me === nav && heading.innerText === before) loadArticle(title, pushState, skipRedirect); }, 3000);
       return;
     }
@@ -5952,17 +5952,36 @@ window.switchSubTab = function (tab, updateRoute) {
 };
 
 // ---------- editing: always edit the newest text ----------
+let base = '';
 async function ready() {
   const key = currentActiveArticleKey, a = orlePediaMemoryStore[key];
   if (!a) return false;
-  if (!a._fresh && !saving.has(articleTitleKey(key))) {
+  if (!saving.has(articleTitleKey(key))) {
     try { await fetchArticleRecordFromSupabase(key); }
     catch (e) { alert('Could not get the latest text. Please try again.'); return false; }
   }
   if (key !== currentActiveArticleKey) return false;
-  orlePediaMemoryStore[key].content = tidy(orlePediaMemoryStore[key].content);
+  base = orlePediaMemoryStore[key].content = tidy(orlePediaMemoryStore[key].content);
   return true;
 }
+// check again at save time, in case it changed while you were typing
+const origSave = saveActiveArticleState;
+let checking = false;
+window.saveActiveArticleState = async () => {
+  if (checking) return;
+  checking = true;
+  const key = currentActiveArticleKey;
+  try {
+    if (!saving.has(articleTitleKey(key))) await fetchArticleRecordFromSupabase(key);
+    const a = orlePediaMemoryStore[key], sec = currentEditingSection;
+    a.content = tidy(a.content);
+    const part = text => sec ? findExactH2Section(text, sec)?.text.trimEnd() : text;
+    if (part(a.content) !== part(base) && !confirm('Someone saved a newer version of this text while you were editing. OK replaces it with yours. Cancel keeps the editor open so you can copy your work.')) return;
+    if (key === currentActiveArticleKey) origSave();
+  } catch (e) {
+    alert('Not saved: could not check for newer changes. Your text is still in the editor, so try again.');
+  } finally { checking = false; }
+};
 window.openSectionEditor = async t => { if (await ready()) orig.section(t); };
 window.toggleEditMode = async () => { if (await ready()) orig.edit(); };
 
@@ -6016,11 +6035,16 @@ window.initializeApplication = async function () {
     document.documentElement.classList.remove('orle-suppress-splash');
     setTimeout(hideLoadingScreen, 8000);
   }
+  if (!restore(title)) {
+    currentActiveArticleKey = title;
+    document.getElementById('displayArticleTitle').innerText = title;
+    document.getElementById('wikiTabContentBody').innerText = 'Loading…';
+  }
   const tpl = loadTemplates();
   if (!cachedTpl) await Promise.all([tpl, restore(title) || fetchArticleRecordFromSupabase(title).catch(() => null)]);
   window._appInitialized = true;
   await loadArticle(title, false);
-  if (tab !== 'article') switchSubTab(tab, false);
+  if (tab !== 'article' && orlePediaMemoryStore[currentActiveArticleKey]) switchSubTab(tab, false);
   if (cachedTpl) tpl.then(changed => { if (changed) redraw(); });
   scheduleBackgroundArticleLoading();
   window.lucide?.createIcons();
