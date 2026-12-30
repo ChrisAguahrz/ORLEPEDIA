@@ -1606,7 +1606,7 @@
         <div id="articleContainerWrapper">
             <div class="firstHeading">
                 <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap: wrap;">
-                    <span id="displayArticleTitle">Main Page</span>
+                    <span id="displayArticleTitle"></span>
                     <span id="articleNamespaceBadge" style="font-size:0.8rem; padding:2px 8px; border-radius:4px; background:#eaecf0; color:var(--wiki-blue); font-weight:bold; margin-left:8px; display:none;"></span>
                     <div class="star-rating-cluster" id="articleStarsContainer"></div>
                 </div>
@@ -5903,10 +5903,19 @@ window.loadArticle = async function (title, pushState = true, skipRedirect = fal
     try { a = await fetchArticleRecordFromSupabase(title); }
     catch (e) {
       if (me !== nav) return;
-      triggerToastBannerNotification('Connection problem. Retrying "' + title + '"…');
+      triggerToastBannerNotification('Connection problem. Refreshing "' + title + '"…');
       const box = document.getElementById('wikiTabContentBody');
-      if (!box.innerText.trim() || box.innerText === 'Loading…') box.innerText = 'Still loading, retrying automatically…';
-      setTimeout(() => { if (me === nav && heading.innerText === before) loadArticle(title, pushState, skipRedirect); }, 3000);
+      if (!box.innerText.trim() || box.innerText === 'Loading…') box.innerText = 'Still loading, refreshing automatically…';
+      // refresh the page, waiting a little longer after each failure
+      const tries = Number(sessionStorage.getItem('orle_tries') || 0);
+      const refresh = () => {
+        if (me !== nav || heading.innerText !== before) return;
+        if (!navigator.onLine || document.getElementById('masterEditorContainer').style.display === 'flex') return setTimeout(refresh, 3000);
+        sessionStorage.setItem('orle_tries', tries + 1);
+        if (decodeURIComponent(location.pathname) !== '/ORLEPEDIA/' + title) history.pushState({ article: title }, '', '/ORLEPEDIA/' + encodeURIComponent(title));
+        location.reload();
+      };
+      setTimeout(refresh, Math.min(2000 + tries * 2000, 15000));
       return;
     }
     finally { document.body.style.cursor = ''; }
@@ -5944,6 +5953,7 @@ window.switchSubTab = function (tab, updateRoute) {
   orig.tab(tab, updateRoute);
   if (tab !== 'article') return;
   hideLoadingScreen();
+  sessionStorage.removeItem('orle_tries');
   const a = orlePediaMemoryStore[currentActiveArticleKey];
   const names = [...tidy(a?.content).matchAll(H2)].map(m => m[1].trim());
   document.querySelectorAll('#wikiTabContentBody .edit-pencil').forEach((p, i) => {
