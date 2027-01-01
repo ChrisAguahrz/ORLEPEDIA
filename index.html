@@ -2630,7 +2630,7 @@
             const pageSize = 1000;
             try {
                 while (true) {
-                    const page = await supabaseRequest(`articles?select=title,namespace,summary,content&order=title.asc&limit=${pageSize}&offset=${offset}`, 'GET');
+                    const page = await supabaseRequest(`articles?select=title,namespace,summary&order=title.asc&limit=${pageSize}&offset=${offset}`, 'GET');
                     if (!Array.isArray(page) || page.length === 0) break;
                     rows.push(...page);
                     if (page.length < pageSize) break;
@@ -2733,7 +2733,7 @@
                 if (window._appInitialized) {
                     art.views = (art.views || 0) + 1;
                     if (art._db_id) {
-                        supabaseRequest(`articles?id=eq.${art._db_id}`, 'PATCH', { views: art.views });
+                        supabaseRequest(`articles?id=eq.${art._db_id}&select=id`, 'PATCH', { views: art.views });
                     }
                     // Country View Tracking
                     fetch('https://ipapi.co/json/')
@@ -2744,7 +2744,7 @@
                                 art.country_views = art.country_views || {};
                                 art.country_views[country] = (art.country_views[country] || 0) + 1;
                                 if (art._db_id) {
-                                    supabaseRequest(`articles?id=eq.${art._db_id}`, 'PATCH', { country_views: JSON.stringify(art.country_views) });
+                                    supabaseRequest(`articles?id=eq.${art._db_id}&select=id`, 'PATCH', { country_views: JSON.stringify(art.country_views) });
                                 }
                             }
                         }).catch(() => {});
@@ -3442,7 +3442,7 @@
                         <div class="infobox-title" style="font-size:1.2rem; font-weight:bold; text-align:center; padding:0.4rem; background:var(--wiki-blue); color:white; margin-bottom:0.2rem;">${pData['name'] || currentActiveArticleKey}</div>
                         ${pData['title'] ? `<div style="text-align:center; font-style:italic; margin-bottom:0.5rem;">${pData['title']}</div>` : ''}
                         <div style="text-align:center; margin-bottom:0.8rem; border:1px solid #eee; background:#fff; padding:2px;">
-                            ${renderInfoboxImage(pData['image'], 'auto')}
+                            ${renderInfoboxImage(pData['image'], '380px').replace('object-fit:fill', 'object-fit:cover; object-position:top')}
                         </div>
                         ${pData['map'] ? `<div style="text-align:center; margin-bottom:0.8rem; border:1px solid #eee; background:#fff; padding:2px;">${renderInfoboxImage(pData['map'], '220px')}</div>` : ''}
                         <table style="width:100%; border-collapse:collapse;">
@@ -5840,7 +5840,7 @@ function restore(title) {
   const row = read(A + articleTitleKey(title));
   if (!row) {
     const x = orlePediaTitleIndexByKey[articleTitleKey(title)];
-    if (!x) return null;
+    if (!x || x.content === undefined) return null;
     return orlePediaMemoryStore[x.title] = { ...articleObjectFromSupabaseRow({ ...x, id: have?._db_id,
       views: have?.views, total_revisions: have?.total_revisions, quality: have?.quality,
       average_rating: have?.average_rating, country_views: have?.country_views }, have), _fresh: false };
@@ -5903,9 +5903,11 @@ window.loadArticle = async function (title, pushState = true, skipRedirect = fal
     try { a = await fetchArticleRecordFromSupabase(title); }
     catch (e) {
       if (me !== nav) return;
-      triggerToastBannerNotification('Connection problem. Refreshing "' + title + '"…');
+      triggerToastBannerNotification('Could not load "' + title + '": ' + e.message.split('\n')[0]);
       const box = document.getElementById('wikiTabContentBody');
-      if (!box.innerText.trim() || box.innerText === 'Loading…') box.innerText = 'Still loading, refreshing automatically…';
+      const reason = e.message.slice(0, 300);
+      if (!box.innerText.trim() || /^(Loading|Still loading|Could not load)/.test(box.innerText)) box.innerText = 'Could not load this page.\n\n' + reason;
+      if (/40[123]|AUTH ERROR/.test(reason)) { hideLoadingScreen(); return; }
       // refresh the page, waiting a little longer after each failure
       const tries = Number(sessionStorage.getItem('orle_tries') || 0);
       const refresh = () => {
@@ -5944,10 +5946,10 @@ document.addEventListener('touchstart', warm, { passive: true });
 
 // ---------- headings: every == X == is a section, even mid-line ----------
 const H2 = /(?<![=+\/])==(?!=)[ \t]*([^=\n|{}]+?)[ \t]*==(?!=)/g;
-const tidy = s => String(s || '').replace(/\r\n?/g, '\n').replace(H2, (m, t, i, all) =>
+const tidy = s => String(s || '').replace(/\r\n?/g, '\n').replace(/^==(?!=)[ \t]*([^=\n]+?)[ \t]*=[ \t]*$/gm, '== $1 ==').replace(H2, (m, t, i, all) =>
   (i && all[i - 1] !== '\n' ? '\n' : '') + `== ${t} ==` +
   (all[i + m.length] && all[i + m.length] !== '\n' ? '\n' : ''));
-window.compileRawMarkupToHtml = (text, preview) => orig.compile(tidy(text), preview);
+window.compileRawMarkupToHtml = (text, preview) => orig.compile(tidy(text).replace(/^(={2,4}[^\n]*?={2,4})[ \t]*\n(?!\n)/gm, '$1\n\n'), preview);
 
 window.switchSubTab = function (tab, updateRoute) {
   orig.tab(tab, updateRoute);
